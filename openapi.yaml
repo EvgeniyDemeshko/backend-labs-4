@@ -1,0 +1,245 @@
+openapi: 3.0.3
+info:
+  title: Лабораторна №4. Потоки OAuth 2.0 / OpenID Connect
+  version: 1.0.0
+  description: |
+    Сервер авторизації — Keycloak, realm `yevhenii`.
+    Специфікація описує чотири способи отримати токен і перевірити його на UserInfo.
+
+    ## Authorization Code Flow
+    Браузер перенаправляє користувача на Keycloak. Користувач вводить пароль на сторінці сервера авторизації, а не в застосунку.
+    Keycloak повертає короткоживучий `code` на redirect URI. Бекенд або Swagger UI обмінює код на `access_token` запитом `grant_type=authorization_code`.
+    Клієнт лабораторної: public `swagger-app`, standard flow увімкнено. PKCE дозволений.
+
+    ## Implicit Flow
+    Токен повертається одразу у фрагменті redirect URI (`#access_token=...`), без обміну коду.
+    Клієнт той самий public `swagger-app`, implicit flow увімкнено.
+    Потік залишено для виконання лабораторної. У нових версіях Keycloak його прибрано, тому сервер зібрано на Keycloak 24.0.5.
+
+    ## Resource Owner Password Credentials
+    Застосунок сам збирає логін і пароль і надсилає їх на token endpoint: `grant_type=password`.
+    Клієнт `swagger-app`, direct access grants увімкнено.
+    Користувачі: `User1` / `password` (роль `app-user`), `User2` / `password` (`app-admin`), `User3` / `password` (обидві ролі).
+
+    ## Client Credentials Flow
+    Немає користувача. Confidential-клієнт підтверджує себе секретом: `grant_type=client_credentials`.
+    Клієнт `service-app`, секрет `service-app-secret`, увімкнено service account.
+
+    Окремо зареєстровано bearer-only клієнт `nest-app` з клієнтськими ролями `admin` і `user`.
+    Realm-ролі `app-admin` і `app-user` складені (composite) і містять відповідні ролі `nest-app`.
+servers:
+  - url: http://localhost:8080
+    description: Keycloak
+tags:
+  - name: token
+    description: Видача токена
+  - name: userinfo
+    description: Перевірка access token
+paths:
+  /realms/yevhenii/protocol/openid-connect/auth:
+    get:
+      tags: [token]
+      summary: Початок Authorization Code або Implicit
+      description: |
+        Браузер відкриває цю адресу. Для коду використовуйте `response_type=code`, для implicit — `response_type=token`.
+        Після логіну Keycloak перенаправить на `redirect_uri`.
+      parameters:
+        - in: query
+          name: client_id
+          required: true
+          schema:
+            type: string
+            example: swagger-app
+        - in: query
+          name: redirect_uri
+          required: true
+          schema:
+            type: string
+            example: http://localhost:8081/oauth2-redirect.html
+        - in: query
+          name: response_type
+          required: true
+          schema:
+            type: string
+            enum: [code, token]
+        - in: query
+          name: scope
+          required: true
+          schema:
+            type: string
+            example: openid profile email
+        - in: query
+          name: state
+          required: false
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Редірект на сторінку логіну або назад до клієнта з code чи access_token
+  /realms/yevhenii/protocol/openid-connect/token:
+    post:
+      tags: [token]
+      summary: Обмін на access token
+      description: |
+        Спільна точка для Authorization Code, Password і Client Credentials.
+        Тіло запиту — `application/x-www-form-urlencoded`.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                grant_type:
+                  type: string
+                  enum: [authorization_code, password, client_credentials]
+                client_id:
+                  type: string
+                client_secret:
+                  type: string
+                  description: Лише для confidential-клієнта service-app
+                username:
+                  type: string
+                password:
+                  type: string
+                code:
+                  type: string
+                  description: Код з Authorization Code Flow
+                redirect_uri:
+                  type: string
+                scope:
+                  type: string
+            examples:
+              authorizationCode:
+                summary: Authorization Code
+                value:
+                  grant_type: authorization_code
+                  client_id: swagger-app
+                  code: "<code з redirect>"
+                  redirect_uri: http://localhost:8081/oauth2-redirect.html
+              password:
+                summary: Password
+                value:
+                  grant_type: password
+                  client_id: swagger-app
+                  username: User1
+                  password: password
+                  scope: openid profile email
+              clientCredentials:
+                summary: Client Credentials
+                value:
+                  grant_type: client_credentials
+                  client_id: service-app
+                  client_secret: service-app-secret
+                  scope: openid
+      responses:
+        "200":
+          description: Токен видано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "400":
+          description: Невірний grant, код, логін або секрет
+        "401":
+          description: Клієнт не автентифікований
+  /realms/yevhenii/protocol/openid-connect/userinfo:
+    get:
+      tags: [userinfo]
+      summary: Дані власника токена
+      description: |
+        Викликайте після Authorize в Swagger UI. Для Client Credentials тут буде службовий обліковий запис `service-account-service-app`, а не User1–User3.
+      security:
+        - authorizationCode: [openid, profile, email]
+        - implicit: [openid, profile, email]
+        - password: [openid, profile, email]
+        - clientCredentials: [openid, profile, email]
+      responses:
+        "200":
+          description: Профіль з токена
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserInfo"
+        "401":
+          description: Токен відсутній або недійсний
+components:
+  securitySchemes:
+    authorizationCode:
+      type: oauth2
+      description: |
+        Authorization Code Flow. У вікні Authorize оберіть цей блок, client_id `swagger-app`, scopes openid, profile, email.
+        Swagger відкриє логін Keycloak і обміняє код на токен.
+      flows:
+        authorizationCode:
+          authorizationUrl: http://localhost:8080/realms/yevhenii/protocol/openid-connect/auth
+          tokenUrl: http://localhost:8080/realms/yevhenii/protocol/openid-connect/token
+          scopes:
+            openid: OpenID Connect
+            profile: Ім'я і профіль
+            email: Електронна пошта
+    implicit:
+      type: oauth2
+      description: |
+        Implicit Flow. Той самий клієнт `swagger-app`. Токен приходить у фрагменті URL, token endpoint не викликається.
+      flows:
+        implicit:
+          authorizationUrl: http://localhost:8080/realms/yevhenii/protocol/openid-connect/auth
+          scopes:
+            openid: OpenID Connect
+            profile: Ім'я і профіль
+            email: Електронна пошта
+    password:
+      type: oauth2
+      description: |
+        Password Credentials Flow. client_id `swagger-app`. У формі Swagger вкажіть username `User1` і password `password`.
+      flows:
+        password:
+          tokenUrl: http://localhost:8080/realms/yevhenii/protocol/openid-connect/token
+          scopes:
+            openid: OpenID Connect
+            profile: Ім'я і профіль
+            email: Електронна пошта
+    clientCredentials:
+      type: oauth2
+      description: |
+        Client Credentials Flow. Замініть client_id на `service-app` і вкажіть client_secret `service-app-secret`.
+      flows:
+        clientCredentials:
+          tokenUrl: http://localhost:8080/realms/yevhenii/protocol/openid-connect/token
+          scopes:
+            openid: OpenID Connect
+            profile: Ім'я і профіль
+            email: Електронна пошта
+  schemas:
+    TokenResponse:
+      type: object
+      properties:
+        access_token:
+          type: string
+        expires_in:
+          type: integer
+        refresh_expires_in:
+          type: integer
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        scope:
+          type: string
+    UserInfo:
+      type: object
+      properties:
+        sub:
+          type: string
+        preferred_username:
+          type: string
+        given_name:
+          type: string
+        family_name:
+          type: string
+        email:
+          type: string
+        name:
+          type: string
